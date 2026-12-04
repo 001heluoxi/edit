@@ -263,3 +263,45 @@ brain   693374c4..92959886 main -> main     （测试文件 测试.txt，验证�
 
 补充：brain 的 `92959886` 已在验证后撤回——用 `reset --hard 693374c4` 加 `push --force-with-lease` 强推，远端 `main` 回到 `693374c4`，`测试.txt` 从远端与本地同时移除。这是本仓库里唯一一次改写远端历史的操作，仅作用于只有一个使用者的私有仓库。
 `http.proxy=127.0.0.1:7897` 作为 HTTPS 回退配置保留，SSH 模式下不生效。
+
+## 十一、仓库迁入组织：为了"只看不改"
+
+### 起因
+
+个人账号的私有仓库，GitHub 只允许给外部协作者 **write** 一档，没有 read：
+
+```text
+PUT /repos/{owner}/{repo}/collaborators/{user}  {"permission":"read"}
+→ 422  "You can only give write access to user-owned repositories"
+```
+
+要让协作者"能看不能改"，必须把仓库放到组织名下。
+
+### 操作
+
+```text
+1. 创建免费组织：suiyuegroup
+2. POST /repos/001heluoxi/brain/transfer  {"new_owner":"suiyuegroup"}   → 202
+3. GuoYiShuo 权限 read                                                  → 204
+4. 邀请 XiaoxiaoLi0023 / happyhappu，权限 read                           → 201
+5. 关闭 forking（allow_forking=false）
+6. 本地 remote 改为 git@github.com:suiyuegroup/brain.git
+```
+
+### 结果
+
+| 项 | 状态 |
+| --- | --- |
+| 新地址 | `github.com/suiyuegroup/brain`（私有） |
+| 旧地址 | 301 跳转到新地址 |
+| 你 | owner / admin |
+| GuoYiShuo | read（可看、可 clone，不可 push） |
+| XiaoxiaoLi0023、happyhappu | 邀请中，read |
+| Fork | 已关闭，不能再创建新 fork |
+| 已存在的 fork | `GuoYiShuo/brain` 仍在其账号下（上游无权删除，需本人操作） |
+
+### 注意
+
+- read 权限可以 `git clone`，即"看了能带走"，这一点权限系统拦不住；
+- 组织是免费计划，无限私有仓库、无限协作者，read 角色免费；
+- 付费的是私有仓库的分支保护、强制 PR 审查等，本次不需要。
