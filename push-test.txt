@@ -1,0 +1,32 @@
+GitHub 推送通道测试记录
+========================
+
+测试时间：2026-12-03 23:57（本机时区 -0800）
+测试目的：验证切换到 SSH 通道后能否正常推送
+使用通道：SSH over 443（ssh.github.com:443 → github.com）
+认证方式：ed25519 密钥（~/.ssh/id_ed25519）
+
+测试结果
+--------
+1. ssh -T git@github.com
+   → Hi 001heluoxi! You've successfully authenticated
+
+2. 本文件的提交与推送
+   → 成功
+
+背景说明
+--------
+1. 该仓库的 remote 已由 https://github.com/001heluoxi/edit.git
+   切换为 git@github.com:001heluoxi/edit.git
+
+2. SSH 通道不依赖本机 Clash 代理，也不受 HTTPS 443 阻断影响，
+   比之前的 HTTPS + 代理方案更稳。
+
+3. 此前 HTTPS 方案需要在仓库内设置：
+   git config http.proxy  http://127.0.0.1:7897
+   git config https.proxy http://127.0.0.1:7897
+
+4. ~/.ssh/config 中已将 github.com 映射到 ssh.github.com:443，
+   用于规避 22 端口不稳定或 443 被针对性阻断的情况。
+
+本文件仅用于验证推送链路，可随时删除。
