@@ -1,0 +1,164 @@
+# GitHub 推送不通的排查与解决
+
+- 日期：2026-12-03
+- 环境：Windows 10/11，Git for Windows 2.56.1，局域网 `192.168.0.0/24`（网关/路由器 `192.168.0.1`）
+- 现象：`git push` 到 `github.com` 全部失败，但浏览器和另一些工具又能访问 GitHub，表现矛盾
+
+## 一、现象
+
+同一台机器上，不同的访问方式给出完全不同的结果：
+
+```text
+git push  → fatal: unable to access 'https://github.com/...': CONNECT tunnel failed, response 502
+git push  → fatal: unable to access 'https://github.com/...': schannel: server closed abruptly (missing close_notify)
+git push  → fatal: Failed to connect to github.com:443 after 21072 ms: Could not connect to server
+```
+
+而 `api.github.com` 却能正常返回 200。
+
+## 二、逐层排查
+
+### 1. ping 是通的，但具有误导性
+
+```text
+> ping github.com
+来自 20.247.166.64 的回复: 字节=32 时间=134ms TTL=107
+```
+
+`ping` 成功只能证明"有主机回应 ICMP 包"，**不能证明 TCP 443 可用**，更不能证明回包的就是真正的 GitHub 入口。
+
+### 2. 三家 DNS 解析结果不一致
+
+```text
+本地路由器 192.168.0.1  →  20.247.166.64
+阿里 DNS   223.5.5.5    →  20.205.243.166
+Google DNS 8.8.8.8      →  57.155.223.240
+```
+
+同一个域名三种答案，说明本地解析结果不可信。
+
+### 3. 直连 443 卡在 TCP 连接阶段
+
+```text
+> curl --noproxy '*' -v https://github.com
+*   Trying 20.247.166.64:443...
+（21 秒后超时，无任何 TLS 握手输出）
+```
+
+连 TCP 都没建立起来，问题不在证书、不在认证，而在链路。
+
+### 4. 强行指定真实 IP，仍然不稳定
+
+用 `--resolve` 绕过 DNS，直接连 `20.205.243.166`：
+
+```text
+第 1 次：http=200  总耗时 17.1s
+第 2 次：http=000  总耗时 21.0s（超时）
+第 3 次：http=000  总耗时 21.0s（超时）
+第 4 次：http=000  总耗时 21.0s（超时）
+```
+
+即使拿到正确 IP，HTTPS 443 也只能偶尔成功，不能作为稳定通道。
+
+### 5. 换个域名，结论就变了
+
+```text
+api.github.com      → HTTP 200，0.45s     ✅
+github.com:22       → 端口可连             ✅
+ssh.github.com:443  → 端口可连             ✅
+ssh -T git@ssh.github.com -p 443
+                    → Permission denied (publickey)   ✅ 通道正常，仅缺授权
+```
+
+关键结论：**HTTPS（443）这条路被阻断，但 SSH 通道（22 端口、以及 `ssh.github.com` 的 443 端口）是通的。**
+
+## 三、根因
+
+| 层级 | 状态 | 说明 |
+| --- | --- | --- |
+| ICMP | 通 | 回包的地址不一定是真入口，不能作为判断依据 |
+| DNS | 不可信 | 本地路由器返回的地址与权威解析不一致 |
+| HTTPS 443（`github.com`） | 阻断/极不稳定 | git 的默认传输方式，因此 `push` 必然失败 |
+| SSH 22（`github.com`） | 通 | 可用，但需要密钥授权 |
+| SSH over 443（`ssh.github.com`） | 通 | 在 443 被针对性阻断时仍可用 |
+| API（`api.github.com`） | 通 | 可用于仓库管理等 REST 操作 |
+
+所以 `git push` 失败与账号密码、凭据、仓库权限**都无关**，纯粹是传输通道的问题。
+
+## 四、解决方案 A：改用 SSH（推荐，一次性配置）
+
+### 1. 生成密钥
+
+```bash
+ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519 -N "" -C "your-machine"
+```
+
+### 2. 把公钥加到 GitHub
+
+复制 `~/.ssh/id_ed25519.pub` 的内容，打开 <https://github.com/settings/keys> → New SSH key → 粘贴 → 保存。
+
+### 3. 让 `github.com` 的 SSH 走 `ssh.github.com:443`
+
+当 22 端口或直连被干扰时，用 GitHub 官方提供的 443 备用入口：
+
+```text
+# ~/.ssh/config
+Host github.com
+    HostName ssh.github.com
+    Port 443
+    User git
+    IdentityFile ~/.ssh/id_ed25519
+    IdentitiesOnly yes
+```
+
+### 4. 验证
+
+```bash
+ssh -T git@github.com
+# Hi <username>! You've successfully authenticated, but GitHub does not provide shell access.
+```
+
+### 5. 切换远端地址
+
+```bash
+git remote set-url origin git@github.com:<owner>/<repo>.git
+git push origin main
+```
+
+> 注意：GitHub 的 Personal Access Token 若只有 `repo` 权限，无法通过 API 添加 SSH 公钥（需要 `admin:public_key`），必须手动在网页添加。
+
+## 五、解决方案 B：借一台能直连的机器中转（临时方案）
+
+在无法添加 SSH 公钥、HTTPS 又不通的情况下，可以把本地提交打包，借同内网另一台能访问 GitHub 的机器完成推送。
+
+```bash
+# 1) 本地打包增量（关闭 delta 压缩，避免依赖本地缺失的历史对象）
+git -c pack.window=0 -c pack.depth=0 bundle create ../inc.bundle <old-tip>..main
+
+# 2) 传到中继机
+scp inc.bundle user@relay-host:C:/temp/inc.bundle
+
+# 3) 中继机上导入并推送
+git clone --depth=1 --filter=blob:none --no-checkout git@github.com:<owner>/<repo>.git C:/temp/repo
+git -C C:/temp/repo fetch C:/temp/inc.bundle main:sync
+git -C C:/temp/repo push origin sync:main
+```
+
+本次 `brain` 与 `GATEWAY` 两个仓库的增量推送就是用这个方式完成的。
+
+## 六、验证结果
+
+```text
+brain    6721e22..693374c  main -> main
+GATEWAY  fac1be1..4b2ca3c  main -> main
+```
+
+远端 `refs/heads/main` 与本地 HEAD 一致，推送成功。
+
+## 七、经验小结
+
+1. **`ping` 通不代表能访问**。ICMP 与 TCP 是两条独立的路，判断服务可用性要看端口和协议层。
+2. **DNS 结果要交叉验证**。多个公共 DNS 结果不一致时，说明本地解析不可信，排查时应使用 `--resolve` 或直接指定 IP 做对照。
+3. **区分"认证失败"和"连不上"**。前者报 401/403，后者报 timeout / connection reset / 502，两者的排查方向完全不同。
+4. **HTTPS 不通时先试 SSH**。GitHub 提供 `ssh.github.com:443` 作为备用入口，专门用于 443 受限的网络环境。
+5. **partial clone 的坑**：`--filter=blob:none` 的仓库在 commit / bundle 时会按需抓取缺失对象，网络不通就会卡住；必要时用 `git add --renormalize` 把对象补齐，或用 `pack.window=0` 关闭 delta 压缩。
