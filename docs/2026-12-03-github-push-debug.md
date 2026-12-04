@@ -256,7 +256,10 @@ ssh -T git@github.com
 
 edit    1a3f521..b0ee71a   main -> main     （推送测试）
 edit    b0ee71a..b3277d9   main -> main     （revert 测试提交）
-brain   693374c4..92959886 main -> main     （测试文件 测试.txt）
+brain   693374c4..92959886 main -> main     （测试文件 测试.txt，验证后已撤回）
 ```
 
-结论：推送不再依赖本机 Clash 代理，也不再需要借其他机器中转。`http.proxy=127.0.0.1:7897` 作为 HTTPS 回退配置保留，SSH 模式下不生效。
+结论：推送不再依赖本机 Clash 代理，也不再需要借其他机器中转。
+
+补充：brain 的 `92959886` 已在验证后撤回——用 `reset --hard 693374c4` 加 `push --force-with-lease` 强推，远端 `main` 回到 `693374c4`，`测试.txt` 从远端与本地同时移除。这是本仓库里唯一一次改写远端历史的操作，仅作用于只有一个使用者的私有仓库。
+`http.proxy=127.0.0.1:7897` 作为 HTTPS 回退配置保留，SSH 模式下不生效。
