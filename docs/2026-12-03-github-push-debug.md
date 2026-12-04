@@ -177,3 +177,66 @@ GATEWAY  fac1be1..4b2ca3c  main -> main
 3. **区分"认证失败"和"连不上"**。前者报 401/403，后者报 timeout / connection reset / 502，两者的排查方向完全不同。
 4. **HTTPS 不通时先试 SSH**。GitHub 提供 `ssh.github.com:443` 作为备用入口，专门用于 443 受限的网络环境。
 5. **partial clone 的坑**：`--filter=blob:none` 的仓库在 commit / bundle 时会按需抓取缺失对象，网络不通就会卡住；必要时用 `git add --renormalize` 把对象补齐，或用 `pack.window=0` 关闭 delta 压缩。
+
+## 九、补记：真正的根因是"代理选错了"
+
+前面把问题归到"链路不稳定"，方向没错但不够准确。后续定位到具体的错误来源。
+
+### 1. 本机同时存在两个代理
+
+| 代理 | 地址 | 表现 |
+| --- | --- | --- |
+| 环境变量 `http_proxy` / `https_proxy` | `127.0.0.1:<随机端口>`（63104 → 58581 → 65032 → 54129 → 64297，随会话变化） | 只服务于 Agent 自身，对外部 git 极不稳定，频繁返回 `502` |
+| 本机 Clash 混合端口 | `127.0.0.1:7897` | 一直在线，稳定可用 |
+
+### 2. 对照实测
+
+```bash
+curl -x http://127.0.0.1:7897 https://github.com   # 200，1.17s
+curl          （走环境变量代理）https://github.com   # 502
+```
+
+同一个时刻、同一个地址，只换代理，结果完全不同。
+
+### 3. 结论
+
+不是 GitHub 不通，是 **git 用错了代理**。之前"edit 能推、brain 不能"的差异，本质是两次操作落在了不同代理状态的时间窗口里，与仓库本身无关。
+
+### 4. 处理方式
+
+给仓库显式指定可用代理（优先级高于环境变量）：
+
+```bash
+git config http.proxy  http://127.0.0.1:7897
+git config https.proxy http://127.0.0.1:7897
+```
+
+### 5. 顺带把 partial clone 转成普通仓库
+
+`brain` 早期是用 `--depth=1 --filter=blob:none` 克隆的，任何碰到历史对象的操作都会按需联网抓取，网络一抖整个操作就失败（`git commit`、`git bundle` 都中过招）。转正步骤：
+
+```bash
+git fetch --unshallow     # 补齐全部历史
+git fetch --refetch       # 重新拉取全部对象（不再按 blob 过滤）
+git config --unset remote.origin.promisor
+git config --unset remote.origin.partialclonefilter
+git config --unset extensions.partialclone
+git gc --prune=now
+```
+
+结果：53,391 objects / 248.5 MiB，`git fsck` 无缺失，`git log`/`git show` 离线可读，push 不再触发按需抓取——行为与普通仓库完全一致。
+
+### 6. 大文件的处理
+
+`runtime/model-host/`（6.9 GB，模型权重与推理二进制）不纳入版本控制，写在本地 `.git/info/exclude`（只影响本机，不改变仓库策略）。其余文件与仓库保持一致。
+
+### 7. 教训
+
+排查"推送失败"时，除了看网络，还要看 **git 实际用了哪个代理**：
+
+```bash
+git config --get http.proxy     # 仓库级配置，优先级最高
+echo $http_proxy $https_proxy   # 环境变量，容易被其他工具覆盖
+```
+
+环境变量代理是最容易被忽略的一层——它可能来自某个只在特定会话里运行的工具，而不是用户以为的那个。
