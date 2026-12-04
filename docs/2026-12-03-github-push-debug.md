@@ -240,3 +240,23 @@ echo $http_proxy $https_proxy   # 环境变量，容易被其他工具覆盖
 ```
 
 环境变量代理是最容易被忽略的一层——它可能来自某个只在特定会话里运行的工具，而不是用户以为的那个。
+
+## 十、最终状态：SSH 通道已启用
+
+- 时间：2026-12-04
+- 公钥：`ed25519`，已添加至 GitHub 账号（Settings → SSH and GPG keys）
+- `~/.ssh/config` 将 `github.com` 映射到 `ssh.github.com:443`
+- `D:/edit` 与 `D:/brain` 的 remote 均已改为 `git@github.com:001heluoxi/<repo>.git`
+
+验证记录：
+
+```text
+ssh -T git@github.com
+→ Hi 001heluoxi! You've successfully authenticated
+
+edit    1a3f521..b0ee71a   main -> main     （推送测试）
+edit    b0ee71a..b3277d9   main -> main     （revert 测试提交）
+brain   693374c4..92959886 main -> main     （测试文件 测试.txt）
+```
+
+结论：推送不再依赖本机 Clash 代理，也不再需要借其他机器中转。`http.proxy=127.0.0.1:7897` 作为 HTTPS 回退配置保留，SSH 模式下不生效。
